@@ -88,6 +88,22 @@ body:not(.logged-in) h1{text-align:center}
 #menu button{text-align:left;padding:14px;border-radius:12px}
 #menu b{display:block;color:var(--ac)}
 #menu span{display:block;font-size:.8rem;color:var(--sub)}
+.scoreboard{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;text-align:center}
+.scoreboard.hidden{display:none}
+.scoreboard div{min-width:0;border:1px solid var(--bd);border-radius:8px;padding:8px;background:var(--bg);overflow-wrap:anywhere}
+.scoreboard span,.scoreboard small{display:block;font-size:.8rem;color:var(--sub)}
+.scoreboard b{display:block;font-size:1.4rem;color:var(--ac)}
+#onlineCard:has(#battleScore:not(.hidden)) #battleStatus{font-size:1.5rem;font-weight:700;text-align:center}
+#onlineCard:has(#battleScore:not(.hidden)) .online-grid,body:has(#battleAnswerArea:not(.hidden)) #friendCard{display:none}
+#resultDialog{width:min(92vw,400px);border:3px solid var(--bd);border-radius:14px;background:var(--card);color:inherit;text-align:center;padding:20px}
+#resultDialog::backdrop{background:rgba(0,0,0,.55)}
+#resultDialog h2{font-size:2rem;margin:0 0 14px}
+#resultDialog.win{border-color:#d49a00}#resultDialog.win h2{color:#b07d00}
+#resultDialog.lose{border-color:#4a6fa5}#resultDialog.lose h2{color:#4a6fa5}
+#toast{position:fixed;left:16px;right:16px;top:56px;bottom:auto;z-index:20;max-width:420px;margin:auto;padding:14px;border-radius:10px;color:#fff;font-size:1.15rem;font-weight:700;text-align:center;pointer-events:none}
+#toast.good{background:#2d6a4f}#toast.bad{background:#b03a2e}
+#toast.hidden{display:none}
+#joinRoomBtn{white-space:nowrap;flex:none}
 </style>
 </head>
 <body>
@@ -153,7 +169,7 @@ body:not(.logged-in) h1{text-align:center}
   </div>
 </section>
 
-<section class="card" data-page="battle">
+<section class="card" id="friendCard" data-page="battle">
   <b>友達と遊ぶ</b>
   <div class="online-grid" style="margin-top:10px">
     <button id="createRoomBtn">友達ルーム作成</button><button id="createBossBtn">ボス討伐を開始</button>
@@ -225,6 +241,13 @@ body:not(.logged-in) h1{text-align:center}
   <p class="note">記録は級ごとに、このブラウザ(端末)に保存されます。</p>
 </div>
 </main>
+<dialog id="resultDialog" aria-labelledby="resultTitle">
+  <h2 id="resultTitle"></h2>
+  <div id="resultScores"></div>
+  <p class="note" id="resultReason"></p>
+  <form method="dialog"><button class="on">閉じる</button></form>
+</dialog>
+<div id="toast" class="hidden" role="status"></div>
 
 <script>
 // 問題文だけをサーバーから取得し、答えは答え合わせ時に1問ずつ取得する。
@@ -304,10 +327,33 @@ function addChatLine(item){
   while($("chatLog").children.length>30)$("chatLog").firstChild.remove();
   $("chatLog").scrollTop=$("chatLog").scrollHeight;
 }
+// 名前・正解数を人ごとのパネルにする
+function renderScores(root,rows){
+  root.textContent="";root.classList.add("scoreboard");
+  for(const [name,correct,answered] of rows){
+    const box=document.createElement("div"),n=document.createElement("span"),c=document.createElement("b"),a=document.createElement("small");
+    n.textContent=name;c.textContent=`${correct}問正解`;a.textContent=`回答 ${answered}問`;
+    box.append(n,c,a);root.appendChild(box);
+  }
+}
+function showResult(winner,scores,reason,opponent){
+  const win=winner===playerId,lose=!!winner&&!win;
+  $("resultDialog").className=win?"win":lose?"lose":"draw";
+  $("resultTitle").textContent=win?"🏆 あなたの勝ち":lose?"あなたの負け":"引き分け";
+  $("resultReason").textContent=reason==="disconnect"?(win?"相手の接続が切れたため勝ちになりました。":"接続が切れたため対戦が終了しました。"):"勝敗は正解数・正答率・回答の速さで決まります。";
+  const rows=Object.entries(scores||{}).sort((a,b)=>b[1].correct-a[1].correct);
+  renderScores($("resultScores"),rows.map(([id,x])=>[id===playerId?"あなた":x.name||opponent||"相手",x.correct,x.answered]));
+  if(!$("resultDialog").open)$("resultDialog").showModal();
+}
+let toastTimer=null;
+function showToast(ok,text){
+  const t=$("toast");t.textContent=(ok?"○ ":"× ")+text;t.className=ok?"good":"bad";
+  clearTimeout(toastTimer);toastTimer=setTimeout(()=>{t.className="hidden"},2500);
+}
 function showBattleScore(){
   if(!battle)return;
   $("battleScore").classList.remove("hidden");
-  $("battleScore").textContent=`あなた ${battle.correct} / ${battle.answered}問　｜　${battle.opponent} ${battle.otherCorrect} / ${battle.otherAnswered}問`;
+  renderScores($("battleScore"),[["あなた",battle.correct,battle.answered],[battle.opponent,battle.otherCorrect,battle.otherAnswered]]);
 }
 function startBattleClock(){
   clearInterval(battleTimer);
@@ -369,6 +415,7 @@ function handleOnlineMessage(m){
     if(battle&&battle.id===m.matchId)showBattleQuestion(m);
   }else if(m.t==="battle_result"){
     if(battle&&battle.id===m.matchId){
+      showToast(m.correct,m.correct?`正解：${m.answer}`:`不正解。正解は「${m.answer}」`);
       battle.correct=m.score.correct;battle.answered=m.score.answered;battle.questionIndex=m.index+1;
       $("battleAnswerInput").disabled=true;$("battleSubmit").disabled=true;
       $("battleFeedback").textContent=m.correct?`正解：${m.answer}`:`不正解。正解は「${m.answer}」`;
@@ -386,6 +433,7 @@ function handleOnlineMessage(m){
       const mine=m.scores?.[playerId]||{correct:battle.correct,answered:battle.answered};
       const other=Object.entries(m.scores||{}).find(([id])=>id!==playerId)?.[1]||{correct:battle.otherCorrect,answered:battle.otherAnswered};
       const outcome=m.winner===playerId?"勝ち！":m.winner?"負け":"引き分け";
+      showResult(m.winner,m.scores,m.reason,battle.opponent);
       finishBattleLocal(battle.roomCode?`${outcome}　ルーム対戦が終了しました。あなた ${mine.correct}正解 / ${mine.answered}問回答`:`${outcome}　あなた ${mine.correct}正解 / 相手 ${other.correct}正解`);
     }
   }else if(m.t==="room_state"){
